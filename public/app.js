@@ -89,6 +89,7 @@
   }
 
   function lastSeen(u) {
+    if (u.bot) return 'AI assistant · replies any time';
     if (u.online) return 'online';
     if (!u.lastSeen) return '';
     const day = fmtDay(u.lastSeen);
@@ -328,6 +329,12 @@
 
     const byFilter = (c) => state.filter === 'unread' ? c.unread > 0 : state.filter === 'groups' ? c.type === 'group' : true;
     const matching = chats.filter((c) => byFilter(c) && (!q || chatTitle(c).toLowerCase().includes(q)));
+    // Until someone has chatted with the Bank Assistant, show it at the top so it is easy to find.
+    const bot = [...state.users.values()].find((u) => u.bot);
+    if (bot && !q && state.filter === 'all' && !chats.some((c) => c.type === 'dm' && c.peer === bot.id)) {
+      list.append(el('div', { class: 'section-label' }, 'Ask questions or book a branch visit'));
+      list.append(personItem(bot, () => openChat({ peerId: bot.id })));
+    }
     for (const c of matching) list.append(chatItem(c));
 
     // When searching, also offer people you haven't chatted with yet.
@@ -412,6 +419,7 @@
     return [...state.users.values()].sort((a, b) => {
       if (a.id === state.me.id) return -1;
       if (b.id === state.me.id) return 1;
+      if (a.bot !== b.bot) return a.bot ? -1 : 1;
       return (b.online - a.online) || a.name.localeCompare(b.name);
     });
   }
@@ -432,7 +440,7 @@
   function showNewGroup() {
     const nameInput = el('input', { placeholder: 'Group subject', maxlength: 48 });
     const checks = new Map();
-    const others = sortedUsers().filter((u) => u.id !== state.me.id);
+    const others = sortedUsers().filter((u) => u.id !== state.me.id && !u.bot);
     const create = el('button', { class: 'btn-primary', onclick: () => {
       const members = [...checks].filter(([, cb]) => cb.checked).map(([id]) => id);
       socket.emit('group:create', { name: nameInput.value, members }, (res) => {
@@ -519,7 +527,7 @@
     const peopleBox = el('div', { class: 'report-people' });
     const whoSummary = el('div', { class: 'report-who muted small' });
     const search = el('input', { class: 'report-search', placeholder: 'Search people…', autocomplete: 'off' });
-    const people = () => [...state.users.values()].filter((u) => u.id !== state.me.id).sort((a, b) => a.name.localeCompare(b.name));
+    const people = () => [...state.users.values()].filter((u) => u.id !== state.me.id && !u.bot).sort((a, b) => a.name.localeCompare(b.name));
 
     const renderOptions = () => {
       const full = chosen.size >= state.maxReports;
@@ -874,7 +882,8 @@
       const u = state.users.get(c.peer);
       status.textContent = u && u.id !== state.me.id ? lastSeen(u) : 'Message yourself';
     }
-    const canCall = c.type === 'dm' && c.peer !== state.me.id;
+    const peer = c.type === 'dm' ? state.users.get(c.peer) : null;
+    const canCall = c.type === 'dm' && c.peer !== state.me.id && !(peer && peer.bot);
     $('#btn-voice-call').classList.toggle('hidden', !canCall);
     $('#btn-video-call').classList.toggle('hidden', !canCall);
   }

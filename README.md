@@ -13,6 +13,7 @@ network: office LAN, home Wi-Fi or mobile data.
   - You stay logged in for 30 days. You can change your password from your profile, which logs out your other devices
   - Repeated wrong passwords are blocked for 15 minutes
 - **Chats:** one-to-one chats and group chats
+- **🤖 Bank Assistant:** an AI contact that answers members' questions (schemes, documents, timings) and books, lists and cancels branch appointments, in Punjabi, Hindi or English. See [Bank Assistant](#bank-assistant-ai-agent)
 - **Voice & video calls:** one-to-one, with mute, camera on/off, ringing, and call history (missed / declined / duration) in the chat
   - **🖥 Screen sharing** during any call (from a PC browser): show a document or report to the other person; phones can watch
 - **Sharing:** photos, videos, audio, PDFs, Word/Excel and any other file, up to 100 MB each
@@ -152,6 +153,31 @@ turn your camera off, and hang up. Every call is noted in the chat ("Missed voic
   `TURN_URLS`, `TURN_USERNAME` and `TURN_CREDENTIAL` from any TURN provider (several have
   free plans), and restart Coop Connect.
 - Group calls are not supported yet.
+
+## Bank Assistant (AI agent)
+
+Every member sees a **Bank Assistant 🤖** contact at the top of their chat list. They message it like
+anyone else, in Punjabi, Hindi or English:
+
+- *"FD ke liye kaunse documents chahiye?"*: it answers from `assistant/knowledge.md`, and says
+  "please contact the branch" for anything that isn't written there.
+- *"Book a visit at Kotkapura on Monday for a KCC loan"*: it checks free times, asks for name and
+  mobile number, confirms, and books. Members can ask to see or cancel their appointments.
+- Staff listed in `ASSISTANT_STAFF` get a chat message for every new or cancelled appointment, and can
+  ask it things like *"show tomorrow's appointments at Jaitu"*.
+
+It never asks for PINs, OTPs or passwords, and can't see balances or move money.
+
+**Switch it on:**
+
+1. Create a Claude API key at <https://platform.claude.com> (the bank is billed there per message).
+2. Put it in `settings.env` as `ANTHROPIC_API_KEY=...`, with your staff usernames and branches
+   (see the *Bank Assistant* part of `settings.example.env`), and restart Coop Connect.
+3. **Edit `assistant/knowledge.md`** with your bank's real timings, schemes, rates and documents.
+   The file ships with placeholders. Changes apply from the next message.
+
+Without a key the contact still appears, and replies that it isn't switched on yet. Appointments are
+saved with the rest of the data in `data/db.json`.
 
 ## Settings
 

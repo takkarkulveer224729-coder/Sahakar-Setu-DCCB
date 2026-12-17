@@ -10,6 +10,7 @@ const http = require('http');
 const express = require('express');
 const multer = require('multer');
 const { Server } = require('socket.io');
+const { createAssistant } = require('./assistant');
 
 // Optional settings file next to server.js (KEY=value per line), so settings
 // also apply when Coop Connect runs as a Windows startup task.
@@ -192,8 +193,9 @@ function publicUser(u) {
     username: u.username,
     about: u.about,
     color: u.color,
-    online: online.has(u.id),
+    online: u.bot ? true : online.has(u.id),
     lastSeen: u.lastSeen,
+    bot: !!u.bot,
   };
 }
 
@@ -350,7 +352,7 @@ app.post('/api/login', (req, res) => {
     return res.status(429).json({ error: 'Too many failed attempts. Try again in 15 minutes.' });
   }
   const user = Object.values(db.users).find((u) => u.username === username);
-  if (!user || !checkPassword(user, password)) {
+  if (!user || user.bot || !checkPassword(user, password)) {
     recordFailure(key);
     return res.status(401).json({ error: 'Wrong username or password' });
   }
@@ -524,7 +526,7 @@ io.on('connection', (socket) => {
     if (!me) return ack({ error: 'Not logged in' });
     name = String(name || '').trim().slice(0, 48);
     if (!name) return ack({ error: 'Group needs a name' });
-    const ids = [...new Set([me, ...(Array.isArray(members) ? members : [])])].filter(isUser);
+    const ids = [...new Set([me, ...(Array.isArray(members) ? members : [])])].filter((id) => isUser(id) && !db.users[id].bot);
     if (ids.length < 2) return ack({ error: 'Pick at least one other member' });
     const id = 'group:' + newId();
     db.groups[id] = { id, name, members: ids, createdBy: me, color: COLORS[Math.floor(Math.random() * COLORS.length)] };
@@ -583,6 +585,14 @@ io.on('connection', (socket) => {
     websnap = !!websnap && !!attachment && attachment.mime.startsWith('image/');
     const msg = addMessage(chatId, { from: me, text, file: attachment, reply, websnap, location: place });
     ack({ ok: true, message: msg });
+    if (chatId.startsWith('dm:') && chatMembers(chatId).includes(assistant.BOT_ID) && me !== assistant.BOT_ID) {
+      // The assistant reads every message at once (blue ticks), then replies.
+      msg.deliveredTo = [assistant.BOT_ID];
+      msg.readBy = [assistant.BOT_ID];
+      emitToUser(me, 'message:status', updateStatus(chatId, msg));
+      save();
+      assistant.onMessage(chatId, me);
+    }
   });
 
   // Delete for everyone: only your own messages. The text, file and any quotes of it disappear.
@@ -702,7 +712,7 @@ io.on('connection', (socket) => {
   // the audio/video itself flows directly between them.
 
   socket.on('call:start', ({ peerId, kind } = {}, ack = () => {}) => {
-    if (!isUser(peerId) || peerId === me) return ack({ error: 'You cannot call this person' });
+    if (!isUser(peerId) || peerId === me || db.users[peerId].bot) return ack({ error: 'You cannot call this person' });
     kind = kind === 'video' ? 'video' : 'voice';
     const name = db.users[peerId].name;
     const chatId = dmId(me, peerId);
@@ -835,6 +845,9 @@ function addMessage(chatId, { from = null, text = '', file = null, reply = null,
   }
   return msg;
 }
+
+// The Bank Assistant contact (assistant.js): answers questions and books branch visits.
+const assistant = createAssistant({ db, save, addMessage, emitToUser, dmId, newId, COLORS });
 
 server.listen(PORT, () => {
   console.log(`\n  ${APP_NAME} is running!\n`);
