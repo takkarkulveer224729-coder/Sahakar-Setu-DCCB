@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<base target="_blank">
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: #f3f5f4; color: #1d2925; font: 16px/1.45 system-ui, 'Noto Sans Gurmukhi', 'Raavi', sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 22px; margin: 4px 0 0; }
+  .muted { color: #5c6b65; font-size: 14px; }
+  .card { background: #fff; border: 1px solid #d9e0dd; border-radius: 10px; padding: 16px; margin: 14px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .wide { grid-column: 1 / -1; }
+  label { display: block; font-size: 14px; font-weight: 600; }
+  input:not([type=checkbox]), select { width: 100%; min-height: 44px; margin-top: 4px; padding: 8px 10px; font: inherit; font-weight: 400; border: 1px solid #aebbb5; border-radius: 8px; background: #fff; color: inherit; }
+  input[type=checkbox] { width: 20px; height: 20px; flex: none; margin: 0; accent-color: #0b6b4f; }
+  .check { display: flex; align-items: center; gap: 8px; font-weight: 400; min-height: 44px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  button { min-height: 44px; padding: 8px 16px; font: inherit; font-weight: 600; border-radius: 8px; border: 1px solid #0b6b4f; background: #fff; color: #0b6b4f; cursor: pointer; }
+  button.main { background: #0b6b4f; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 3px solid #7cc4ab; outline-offset: 1px; }
+  #status { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #status.err { border-color: #b3261e; color: #b3261e; }
+  .mail { border-top: 1px solid #e3e9e6; padding: 12px 0; overflow-wrap: anywhere; }
+  .mail a { color: inherit; font-weight: 600; }
+  .file { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+  .file .check { flex: 1; min-width: 0; font-size: 15px; }
+  .file .check span { min-width: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Mail Finder / ਮੇਲ ਲੱਭੋ</h1>
+  <div class="muted">Gmail account: <span id="account">…</span></div>
+
+  <form class="card" id="form">
+    <div class="grid">
+      <label class="wide">Search words / ਸ਼ਬਦ
+        <input id="text" placeholder="e.g. circular, NABARD, loan (blank = every mail)"></label>
+      <label>From / ਭੇਜਣ ਵਾਲਾ <input id="from" placeholder="name or email"></label>
+      <label>Subject / ਵਿਸ਼ਾ <input id="subject"></label>
+      <label>Period / ਸਮਾਂ
+        <select id="period">
+          <option value="0">Today</option>
+          <option value="6" selected>Last 7 days</option>
+          <option value="29">Last 30 days</option>
+          <option value="364">Last 1 year</option>
+          <option value="all">All mail</option>
+          <option value="custom">Choose dates…</option>
+        </select></label>
+      <label>File type / ਫਾਈਲ
+        <select id="type">
+          <option value="">All files</option>
+          <option value="pdf">PDF</option>
+          <option value="excel">Excel / CSV</option>
+          <option value="word">Word</option>
+          <option value="image">Photos</option>
+          <option value="zip">ZIP / RAR</option>
+        </select></label>
+      <label class="custom" hidden>From date <input type="date" id="d1"></label>
+      <label class="custom" hidden>To date <input type="date" id="d2"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="only" checked> Only mails with attachments</label>
+    <div class="row">
+      <button class="main" id="go">Find &amp; download all / ਲੱਭੋ ਤੇ ਡਾਊਨਲੋਡ</button>
+      <button type="button" id="find">Only find / ਸਿਰਫ਼ ਲੱਭੋ</button>
+      <button type="button" id="stop" hidden>Stop</button>
+    </div>
+  </form>
+
+  <div class="card" id="status" role="status" hidden></div>
+
+  <section class="card" id="results" hidden>
+    <div class="row">
+      <label class="check"><input type="checkbox" id="all" checked> Select all</label>
+      <button class="main" id="dl"></button>
+    </div>
+    <div id="list"></div>
+  </section>
+</main>
+
+<script>
+  const MAX_MAILS = 1000;               // safety limit for one search
+  const BATCH_BYTES = 15 * 1024 * 1024; // each ZIP holds about this much
+  const BATCH_FILES = 40;
+  const ASK_BYTES = 200 * 1024 * 1024;  // ask before very large downloads
+  const $ = id => document.getElementById(id);
+  let mails = [], picked = new Set(), stopped = false, account = '';
+
+  const call = (fn, ...args) => new Promise((ok, no) =>
+    google.script.run.withSuccessHandler(ok).withFailureHandler(no)[fn](...args));
+  const fmtSize = b => b < 1048576 ? Math.max(1, Math.round(b / 1024)) + ' KB' : (b / 1048576).toFixed(1) + ' MB';
+  const pad = n => String(n).padStart(2, '0');
+  const fmtDate = ms => { const d = new Date(ms); return pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + '.' + d.getFullYear(); };
+  const sum = files => files.reduce((t, f) => t + f.size, 0);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+
+  function status(msg, err) { $('status').hidden = false; $('status').textContent = msg; $('status').className = 'card' + (err ? ' err' : ''); }
+  function selected() { return mails.flatMap(m => m.files).filter(f => picked.has(f)); }
+
+  function readFilter() {
+    const f = { text: $('text').value, from: $('from').value, subject: $('subject').value, type: $('type').value, onlyAttachments: $('only').checked };
+    const p = $('period').value;
+    const day = (v, add) => { const [y, m, d] = v.split('-').map(Number); return new Date(y, m - 1, d + add).getTime() / 1000; };
+    if (p === 'custom') {
+      if (!$('d1').value && !$('d2').value) throw new Error('Please choose a from date or a to date.');
+      if ($('d1').value && $('d2').value && $('d1').value > $('d2').value) throw new Error('From date is after To date.');
+      if ($('d1').value) f.after = day($('d1').value, 0);
+      if ($('d2').value) f.before = day($('d2').value, 1);
+    } else if (p !== 'all') {
+      const n = new Date();
+      f.after = new Date(n.getFullYear(), n.getMonth(), n.getDate() - Number(p)).getTime() / 1000;
+    }
+    return f;
+  }
+
+  async function find() {
+    const filter = readFilter();
+    mails = []; picked = new Set(); render();
+    let token = null;
+    do {
+      status('Searching… ' + mails.length + ' mails found so far');
+      const page = await call('searchMail', filter, token);
+      page.mails.forEach(m => {
+        m.files.forEach(f => { f.mailId = m.id; f.from = m.from; f.date = m.date; picked.add(f); });
+        // With a file filter on, drop mails whose only attachments were hidden or another type.
+        if (m.files.length || !(filter.onlyAttachments || filter.type)) mails.push(m);
+        else find.hidden += m.hidden;
+      });
+      token = page.nextPageToken;
+    } while (token && !stopped && mails.length < MAX_MAILS);
+    render();
+    const files = selected(), hidden = find.hidden + mails.reduce((t, m) => t + m.hidden, 0);
+    let msg = mails.length + ' mails, ' + files.length + ' attachments (' + fmtSize(sum(files)) + ')';
+    if (!mails.length) msg = 'No mail found. Try fewer words or a longer period.';
+    if (hidden) msg += '\n' + hidden + ' small signature images were left out.';
+    if (token) msg += '\n⚠ ' + (stopped ? 'Stopped early' : 'Limit of ' + MAX_MAILS + ' mails reached') + ': there are more mails. Use a shorter period to get the rest.';
+    status(msg);
+    return msg;
+  }
+
+  function makeBatches(files) {
+    const out = [];
+    let cur = [], size = 0;
+    files.forEach(f => {
+      if (cur.length && (size + f.size > BATCH_BYTES || cur.length >= BATCH_FILES)) { out.push(cur); cur = []; size = 0; }
+      cur.push(f); size += f.size;
+    });
+    if (cur.length) out.push(cur);
+    return out;
+  }
+
+  function saveFile(res, name) {
+    const bin = atob(res.data), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const a = el('a');
+    a.href = URL.createObjectURL(new Blob([bytes], { type: res.mimeType }));
+    a.download = name; a.target = '_self';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+
+  async function download(files, note) {
+    if (!files.length) return;
+    const total = sum(files);
+    if (total > ASK_BYTES && !confirm('Download ' + files.length + ' files, ' + fmtSize(total) + '?')) return;
+    const batches = makeBatches(files), failed = [];
+    const now = new Date(), stamp = fmtDate(now) + '_' + pad(now.getHours()) + pad(now.getMinutes());
+    let done = 0;
+    for (let i = 0; i < batches.length && !stopped; i++) {
+      status('Downloading part ' + (i + 1) + ' of ' + batches.length + '…');
+      try {
+        const res = await call('getFiles', batches[i]);
+        failed.push(...res.failed);
+        if (res.data) {
+          const zipName = 'Attachments_' + stamp + (batches.length > 1 ? '_part' + (i + 1) : '') + '.zip';
+          saveFile(res, batches[i].length === 1 ? res.name : zipName);
+          done += res.count;
+        }
+      } catch (e) {
+        batches[i].forEach(f => failed.push(f.name + ' (' + e.message + ')'));
+      }
+    }
+    let msg = (note ? note + '\n' : '') + (stopped ? 'Stopped. ' : '') + done + ' of ' + files.length + ' files downloaded.';
+    if (batches.length > 1) msg += '\nIf the browser asks, allow "download multiple files".';
+    if (failed.length) msg += '\nCould not download:\n' + failed.join('\n');
+    status(msg, failed.length > 0);
+  }
+
+  function render() {
+    $('results').hidden = !mails.length;
+    const frag = document.createDocumentFragment();
+    mails.forEach(m => {
+      const box = el('div', 'mail'), a = el('a', '', m.subject);
+      a.href = 'https://mail.google.com/mail/?authuser=' + encodeURIComponent(account) + '#all/' + m.id;
+      box.append(a, el('div', 'muted', m.from + ' · ' + fmtDate(m.date)));
+      m.files.forEach(f => {
+        const row = el('div', 'file'), lab = el('label', 'check'), cb = el('input'), b = el('button', 'one', 'Download');
+        cb.type = 'checkbox'; cb.checked = picked.has(f);
+        cb.onchange = () => { cb.checked ? picked.add(f) : picked.delete(f); totals(); };
+        b.onclick = () => run(() => download([f]));
+        lab.append(cb, el('span', '', f.name + ' (' + fmtSize(f.size) + ')'));
+        row.append(lab, b); box.append(row);
+      });
+      frag.append(box);
+    });
+    $('list').replaceChildren(frag);
+    totals();
+  }
+
+  function totals() {
+    const s = selected();
+    $('dl').textContent = 'Download selected (' + s.length + ', ' + fmtSize(sum(s)) + ')';
+    $('dl').disabled = !s.length;
+    $('all').checked = s.length > 0 && s.length === mails.flatMap(m => m.files).length;
+  }
+
+  async function run(job) {
+    stopped = false; find.hidden = 0;
+    document.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    $('stop').hidden = false; $('stop').disabled = false;
+    try { await job(); }
+    catch (e) { status('Error: ' + e.message, true); }
+    document.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    $('stop').hidden = true; totals();
+  }
+
+  $('form').onsubmit = e => { e.preventDefault(); run(async () => { const note = await find(); if (!stopped) await download(selected(), note); }); };
+  $('find').onclick = () => run(find);
+  $('stop').onclick = () => { stopped = true; $('stop').disabled = true; };
+  $('dl').onclick = () => run(() => download(selected()));
+  $('all').onchange = () => { picked = new Set($('all').checked ? mails.flatMap(m => m.files) : []); render(); };
+  $('period').onchange = () => document.querySelectorAll('.custom').forEach(x => { x.hidden = $('period').value !== 'custom'; });
+  call('getAccount').then(a => { account = a; $('account').textContent = a; render(); })
+    .catch(e => status('Could not open Gmail: ' + e.message, true));
+</script>
+</body>
+</html>
