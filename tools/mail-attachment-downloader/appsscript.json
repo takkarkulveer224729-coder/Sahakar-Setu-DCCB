@@ -7,6 +7,9 @@
       { "userSymbol": "Gmail", "serviceId": "gmail", "version": "v1" }
     ]
   },
-  "oauthScopes": ["https://www.googleapis.com/auth/gmail.readonly"],
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/script.external_request"
+  ],
   "webapp": { "executeAs": "USER_DEPLOYING", "access": "MYSELF" }
 }

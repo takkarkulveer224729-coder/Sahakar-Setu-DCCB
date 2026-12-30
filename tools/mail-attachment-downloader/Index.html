@@ -28,13 +28,22 @@
   .mail a { color: inherit; font-weight: 600; }
   .file { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
   .file .check { flex: 1; min-width: 0; font-size: 15px; }
-  .file .check span { min-width: 0; }
+  .file .check span, .acct span { min-width: 0; overflow-wrap: anywhere; }
+  .acct { margin: 6px 0; display: flex; align-items: center; gap: 10px; color: #1d2925; }
+  .acct .check { flex: 1; min-width: 0; font-size: 16px; }
+  #addHelp { margin-top: 10px; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
 <main>
   <h1>Mail Finder / ਮੇਲ ਲੱਭੋ</h1>
-  <div class="muted">Gmail account: <span id="account">…</span></div>
+
+  <section class="card">
+    <b>Gmail accounts / ਖਾਤੇ</b>
+    <div id="accounts" class="muted">Loading…</div>
+    <button type="button" id="add">+ Add account / ਖਾਤਾ ਜੋੜੋ</button>
+    <div id="addHelp" hidden></div>
+  </section>
 
   <form class="card" id="form">
     <div class="grid">
@@ -83,12 +92,12 @@
 </main>
 
 <script>
-  const MAX_MAILS = 1000;               // safety limit for one search
+  const MAX_MAILS = 1000;               // safety limit for one search, per account
   const BATCH_BYTES = 15 * 1024 * 1024; // each ZIP holds about this much
   const BATCH_FILES = 40;
   const ASK_BYTES = 200 * 1024 * 1024;  // ask before very large downloads
   const $ = id => document.getElementById(id);
-  let mails = [], picked = new Set(), stopped = false, account = '';
+  let mails = [], picked = new Set(), stopped = false, accounts = [], off = new Set(), waiting = false;
 
   const call = (fn, ...args) => new Promise((ok, no) =>
     google.script.run.withSuccessHandler(ok).withFailureHandler(no)[fn](...args));
@@ -119,27 +128,49 @@
 
   async function find() {
     const filter = readFilter();
+    const use = accounts.filter(a => !off.has(a));
+    if (!use.length) throw new Error('Please tick at least one Gmail account.');
     mails = []; picked = new Set(); render();
-    let token = null;
+    const warn = [], counts = [];
+    // One account failing must not stop the others.
+    for (const acc of use) {
+      const before = mails.length;
+      if (stopped) { warn.push(acc + ': not searched (stopped).'); continue; }
+      try {
+        const more = await findIn(acc, filter);
+        if (more) warn.push(acc + ': ' + (stopped ? 'stopped early' : 'limit of ' + MAX_MAILS + ' mails reached') + ', there are more mails. Use a shorter period to get the rest.');
+      } catch (e) { warn.push(acc + ': ' + e.message); }
+      counts.push(acc + ': ' + (mails.length - before) + ' mails');
+    }
+    mails.sort((a, b) => b.date - a.date);
+    render();
+    const files = selected(), hidden = find.hidden + mails.reduce((t, m) => t + m.hidden, 0);
+    let msg = mails.length + ' mails, ' + files.length + ' attachments (' + fmtSize(sum(files)) + ')';
+    if (!mails.length) msg = 'No mail found. Try fewer words or a longer period.';
+    if (use.length > 1) msg += '\n' + counts.join('\n');
+    if (hidden) msg += '\n' + hidden + ' small signature images were left out.';
+    if (warn.length) msg += '\n⚠ ' + warn.join('\n⚠ ');
+    status(msg, warn.length > 0);
+    return msg;
+  }
+
+  // Adds one account's mails to the list. Returns true if some mails were not read.
+  async function findIn(acc, filter) {
+    let token = null, n = 0;
     do {
-      status('Searching… ' + mails.length + ' mails found so far');
-      const page = await call('searchMail', filter, token);
+      status('Searching ' + acc + '… ' + mails.length + ' mails found so far');
+      const page = await call('searchMail', acc, filter, token);
+      n += page.mails.length;
       page.mails.forEach(m => {
-        m.files.forEach(f => { f.mailId = m.id; f.from = m.from; f.date = m.date; picked.add(f); });
+        m.account = acc;
+        m.files.forEach(f => { f.account = acc; f.folder = accounts.length > 1 ? acc : ''; f.mailId = m.id; f.from = m.from; f.date = m.date; picked.add(f); });
         // With a file filter on, drop mails whose only attachments were hidden or another type.
         if (m.files.length || !(filter.onlyAttachments || filter.type)) mails.push(m);
         else find.hidden += m.hidden;
       });
       token = page.nextPageToken;
-    } while (token && !stopped && mails.length < MAX_MAILS);
-    render();
-    const files = selected(), hidden = find.hidden + mails.reduce((t, m) => t + m.hidden, 0);
-    let msg = mails.length + ' mails, ' + files.length + ' attachments (' + fmtSize(sum(files)) + ')';
-    if (!mails.length) msg = 'No mail found. Try fewer words or a longer period.';
-    if (hidden) msg += '\n' + hidden + ' small signature images were left out.';
-    if (token) msg += '\n⚠ ' + (stopped ? 'Stopped early' : 'Limit of ' + MAX_MAILS + ' mails reached') + ': there are more mails. Use a shorter period to get the rest.';
-    status(msg);
-    return msg;
+    } while (token && !stopped && n < MAX_MAILS);
+    return !!token;
   }
 
   function makeBatches(files) {
@@ -187,7 +218,7 @@
     let msg = (note ? note + '\n' : '') + (stopped ? 'Stopped. ' : '') + done + ' of ' + files.length + ' files downloaded.';
     if (batches.length > 1) msg += '\nIf the browser asks, allow "download multiple files".';
     if (failed.length) msg += '\nCould not download:\n' + failed.join('\n');
-    status(msg, failed.length > 0);
+    status(msg, failed.length > 0 || /⚠/.test(note || ''));
   }
 
   function render() {
@@ -195,8 +226,8 @@
     const frag = document.createDocumentFragment();
     mails.forEach(m => {
       const box = el('div', 'mail'), a = el('a', '', m.subject);
-      a.href = 'https://mail.google.com/mail/?authuser=' + encodeURIComponent(account) + '#all/' + m.id;
-      box.append(a, el('div', 'muted', m.from + ' · ' + fmtDate(m.date)));
+      a.href = 'https://mail.google.com/mail/?authuser=' + encodeURIComponent(m.account) + '#all/' + m.id;
+      box.append(a, el('div', 'muted', m.from + ' · ' + fmtDate(m.date) + (accounts.length > 1 ? ' · ' + m.account : '')));
       m.files.forEach(f => {
         const row = el('div', 'file'), lab = el('label', 'check'), cb = el('input'), b = el('button', 'one', 'Download');
         cb.type = 'checkbox'; cb.checked = picked.has(f);
@@ -218,6 +249,40 @@
     $('all').checked = s.length > 0 && s.length === mails.flatMap(m => m.files).length;
   }
 
+  async function loadAccounts() {
+    const r = await call('getAccounts');
+    accounts = [r.main, ...r.extra];
+    $('accounts').replaceChildren(...accounts.map(a => {
+      const row = el('div', 'acct'), lab = el('label', 'check'), cb = el('input');
+      cb.type = 'checkbox'; cb.checked = !off.has(a);
+      cb.onchange = () => { cb.checked ? off.delete(a) : off.add(a); };
+      lab.append(cb, el('span', '', a + (a === r.main ? ' (main)' : '')));
+      row.append(lab);
+      if (a !== r.main) {
+        const b = el('button', 'remove', 'Remove');
+        b.type = 'button';
+        b.onclick = () => { if (confirm('Disconnect ' + a + ' from Mail Finder? No mail is deleted.')) run(async () => { await call('removeAccount', a); await loadAccounts(); }); };
+        row.append(b);
+      }
+      return row;
+    }));
+    return r;
+  }
+
+  async function addAccount() {
+    const r = await loadAccounts(), box = $('addHelp');
+    box.hidden = false;
+    if (!r.ready) {
+      box.textContent = 'One-time setup needed first: see "Add more accounts" in the README. Your redirect address is: ' + r.redirectUri;
+      return;
+    }
+    const a = el('a', '', 'Open Google sign-in and choose the account');
+    a.href = await call('getSignInUrl');
+    box.replaceChildren(a, el('div', 'muted', 'Come back to this page when it says "connected".'
+      + (accounts.length >= r.max ? ' You already have ' + r.max + ' accounts, so this can only renew one of them.' : '')));
+    waiting = true;
+  }
+
   async function run(job) {
     stopped = false; find.hidden = 0;
     document.querySelectorAll('button').forEach(b => { b.disabled = true; });
@@ -234,8 +299,14 @@
   $('dl').onclick = () => run(() => download(selected()));
   $('all').onchange = () => { picked = new Set($('all').checked ? mails.flatMap(m => m.files) : []); render(); };
   $('period').onchange = () => document.querySelectorAll('.custom').forEach(x => { x.hidden = $('period').value !== 'custom'; });
-  call('getAccount').then(a => { account = a; $('account').textContent = a; render(); })
-    .catch(e => status('Could not open Gmail: ' + e.message, true));
+  $('add').onclick = () => run(addAccount);
+  // After the sign-in tab closes, show the new account.
+  window.addEventListener('focus', () => {
+    if (!waiting) return;
+    const n = accounts.length;
+    loadAccounts().then(() => { if (accounts.length > n) { waiting = false; $('addHelp').hidden = true; } }).catch(e => status('Error: ' + e.message, true));
+  });
+  run(loadAccounts);
 </script>
 </body>
 </html>
